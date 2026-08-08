@@ -29,12 +29,12 @@
 #include <SPI.h>
 
 // ─── Config ──────────────────────────────────────────────────────────────────
-const char* WIFI_SSID     = "SHYAM";
-const char* WIFI_PASSWORD = "0341AMIT";
+const char* WIFI_SSID     = "Apurba's M17";
+const char* WIFI_PASSWORD = "Netdebona";
 
 // Railway URL — only the host, no protocol prefix
-const char* WS_HOST  = "caboose.proxy.rlwy.net";
-const uint16_t WS_PORT = 16869;
+const char* WS_HOST  = "smart-lib-vvfd.onrender.com";
+const uint16_t WS_PORT = 80;
 const char* WS_PATH  = "/?esp32=1";
 
 // ─── Hardware pins ────────────────────────────────────────────────────────────
