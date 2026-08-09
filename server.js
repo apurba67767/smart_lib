@@ -10,7 +10,7 @@ const { searchBooks } = require("./ai/search");
 
 const app = express();
 const server = http.createServer(app);
-
+const { getMatchingBookId } = require('./ai/search');
 app.use(express.json());
 app.use(express.static(path.join(__dirname, "public")));
 // Explicitly serve the frontend when visiting the root URL
@@ -96,7 +96,7 @@ app.get("/api/shelves", (req, res) => {
 });
 
 // POST /api/search — LLM book search
-app.post("/api/search", async (req, res) => {
+app.post("/api/search",async (req, res) => {
   const { query } = req.body;
   if (!query?.trim()) return res.status(400).json({ error: "query is required" });
 
@@ -165,7 +165,7 @@ app.post("/api/books/register", (req, res) => {
 });
 
 // POST /api/books/:id/relocate — start relocation mode
-app.post("/api/books/:id/relocate", (req, res) => {
+app.post("/api/books/:id/relocate",async (req, res) => {
   const book = db.getBookById(parseInt(req.params.id));
   if (!book) return res.status(404).json({ error: "Book not found" });
 
@@ -220,7 +220,7 @@ app.get("/api/books/:id", (req, res) => {
 });
 
 // GET /api/status — server health
-app.get("/api/status", (req, res) => {
+app.get("/api/status", async (req, res) => {
   res.json({
     status: "ok",
     esp32_connected: ws.getConnectedESP32Count(),
@@ -242,5 +242,41 @@ async function start() {
     console.log(`   ESP32 connects to: ws://localhost:${PORT}/?esp32=1\n`);
   });
 }
+// --- GEMINI SMART SEARCH ROUTE ---
+app.post('/api/search', async (req, res) => {
+    const userQuery = req.body.query;
+    
+    try {
+      
+        const inventory = await db.getAllBooks(); 
+        const targetBookId = await getMatchingBookId(userQuery, inventory);
+        
+        if (targetBookId) {
+            
+            res.json({ success: true, bookId: targetBookId });
+            
+           
+            
+        } else {
+            res.status(404).json({ error: "No match found in library" });
+        }
+        
+    } catch (err) {
+        console.error("Server search route error:", err);
+        res.status(500).json({ error: "Server error during search" });
+    }
+});
+
 
 start().catch(console.error);
+
+app.post('/api/search', async (req, res) => { // Added 'async'
+    const inventory = await db.getAllBooks(); 
+    
+    if (!inventory || inventory.length === 0) {
+        return res.status(400).json({ error: "Library database is empty! Add some books first." });
+    }
+    
+    // ... rest of your search logic
+});
+

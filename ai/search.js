@@ -1,7 +1,7 @@
 const { GoogleGenerativeAI } = require("@google/generative-ai");
 
 // Initialize the Gemini client using the Railway environment variable
-const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
+const genAI = new GoogleGenerativeAI({apikey: process.env.GEMINI_API_KEY});
 
 const SYSTEM_PROMPT = `You are a smart library assistant. Your job is to help users find books in a home library.
 
@@ -43,7 +43,7 @@ async function searchBooks(query, bookContext) {
   try {
     // We use gemini-1.5-flash for speed, and force the output to be JSON
     const model = genAI.getGenerativeModel({
-      model: "gemini-1.5-flash",
+      model: "gemini-3.5-flash",
       generationConfig: { 
         responseMimeType: "application/json" 
       },
@@ -63,3 +63,4 @@ async function searchBooks(query, bookContext) {
 }
 
 module.exports = { searchBooks };
+
