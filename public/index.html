@@ -861,16 +861,19 @@ function renderBooksList() {
   }).join('');
 }
 
-function locateBook(id, led) {
+async function locateBook(id, led) {
+  // 1. Highlight it on the web screen
   highlightSlot(led, 'green');
   const book = books.find(b => b.id === id);
   if (book) toast(`📍 ${book.title} — LED ${led}`, 'green');
   if (isMobile()) setMobileView('shelf');
-}
 
-async function relocateBook(id) {
-  await fetch(`/api/books/${id}/relocate`, { method: 'POST' });
-  toast('Relocation mode — use buttons on ESP32', 'blue');
+  // 2. NEW: Tell the backend to turn on the physical ESP32 LED!
+  try {
+    await fetch(`/api/books/${id}/locate`, { method: 'POST' });
+  } catch (err) {
+    console.error("Failed to locate physically:", err);
+  }
 }
 
 // ─── NEW: Delete Book ─────────────────────────────────────────────────────────

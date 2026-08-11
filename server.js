@@ -168,7 +168,20 @@ app.post("/api/books/register", (req, res) => {
     });
     res.status(201).json({ book, slot });
 });
-
+// POST /api/books/:id/locate - Light up a specific book's LED solid for 10 seconds
+app.post("/api/books/:id/locate", (req, res) => {
+    const book = db.getBookById(parseInt(req.params.id));
+    if (!book) return res.status(404).json({ error: "Book not found" });
+    
+    // Broadcast instantly to the ESP32
+    ws.broadcastToESP32({
+        cmd: "highlight_book",
+        led_index: book.led_index,
+        color: "green"
+    });
+    
+    res.json({ success: true, message: "Locating book on physical shelf" });
+});
 app.post("/api/books/:id/relocate", async (req, res) => {
     const book = db.getBookById(parseInt(req.params.id));
     if (!book) return res.status(404).json({ error: "Book not found" });

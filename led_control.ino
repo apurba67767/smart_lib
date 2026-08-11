@@ -41,6 +41,7 @@ const ShelfConfig SHELVES[] = {
 };
 const uint8_t NUM_SHELVES = 3;
 
+// --- Globals ---
 CRGB leds[NUM_LEDS];
 MFRC522 rfid(RFID_SS_PIN, RFID_RST_PIN);
 WebSocketsClient ws;
@@ -48,10 +49,14 @@ WebSocketsClient ws;
 enum State { IDLE, NAVIGATING, CONFIRMING };
 State state = IDLE;
 int nav_shelf = 0, nav_row = 0, nav_col = 0, nav_book_id = -1;
-bool blink_on = false;
-unsigned long blink_last = 0;
-int blink_led = -1;
-CRGB blink_color = CRGB::Cyan;
+
+// --- NEW LOGIC: Solid Timer Variables ---
+int timer_led = -1;
+CRGB timer_color = CRGB::Black;
+unsigned long timer_start_ms = 0;
+unsigned long timer_duration_ms = 0;
+bool timer_active = false;
+
 unsigned long last_rfid_scan = 0;
 bool ws_connected = false;
 
@@ -69,13 +74,17 @@ Button buttons[4] = {
     { BTN_RIGHT, HIGH, 0, false },
 };
 
-void startBlink(int led, CRGB color);
+// --- Forward declarations ---
+void startSolidLight(int led, CRGB color, unsigned long duration);
+void stopSolidLight();
+void updateLEDTimer();
 int navToLED(int shelf, int row, int col);
 void clearAll();
 void flashConfirm(int led);
 void flashError(int led);
 void ledToNavCoords(int led, int& shelf, int& row, int& col);
 
+// --- WebSocket send ---
 void sendJSON(JsonDocument& doc) {
     String out;
     serializeJson(doc, out);
@@ -83,11 +92,12 @@ void sendJSON(JsonDocument& doc) {
     Serial.println("WS: " + out);
 }
 
+// --- WebSocket event handler ---
 void onWSEvent(WStype_t type, uint8_t* payload, size_t length) {
     switch (type) {
         case WStype_DISCONNECTED:
             ws_connected = false;
-            Serial.printf("[WS] Disconnected (code=%u)\n", (unsigned)length);
+            Serial.printf("[WS] Disconnected\n");
             break;
         case WStype_CONNECTED:
             ws_connected = true;
@@ -101,9 +111,6 @@ void onWSEvent(WStype_t type, uint8_t* payload, size_t length) {
                 ws.sendTXT(out);
             }
             break;
-        case WStype_ERROR:
-            Serial.printf("[WS] Error (code=%u): %s\n", (unsigned)length, (char*)payload);
-            break;
         case WStype_TEXT: {
             String raw = String((char*)payload);
             Serial.println("WS: " + raw);
@@ -116,38 +123,41 @@ void onWSEvent(WStype_t type, uint8_t* payload, size_t length) {
             if (strcmp(cmd, "highlight_book") == 0) {
                 int led = doc["led_index"];
                 const char* color = doc["color"] | "green";
-                startBlink(led, colorFromString(color));
+                // Solid light for 10 seconds (10,000ms)
+                startSolidLight(led, colorFromString(color), 10000); 
+                
             } else if (strcmp(cmd, "highlight_new") == 0) {
-                startBlink((int)doc["led_index"], CRGB::Blue);
+                // New registration, solid blue for 10 seconds
+                startSolidLight((int)doc["led_index"], CRGB::Blue, 10000);
+                
             } else if (strcmp(cmd, "start_relocation") == 0) {
                 nav_book_id = doc["book_id"];
                 int cur_led = doc["current_led"];
                 ledToNavCoords(cur_led, nav_shelf, nav_row, nav_col);
                 state = NAVIGATING;
-                startBlink(cur_led, CRGB::Yellow);
+                // Relocating takes time. Set duration to 0 (infinite) until confirmed.
+                startSolidLight(cur_led, CRGB::Yellow, 0); 
                 Serial.printf("[Nav] book_id=%d starting at led=%d\n", nav_book_id, cur_led);
+                
             } else if (strcmp(cmd, "relocation_confirmed") == 0) {
                 state = IDLE;
                 flashConfirm((int)doc["led_index"]);
+                
             } else if (strcmp(cmd, "slot_occupied") == 0) {
                 flashError((int)doc["led_index"]);
+                
             } else if (strcmp(cmd, "cancel") == 0) {
                 state = IDLE;
                 clearAll();
             }
             break;
         }
-        case WStype_PING:
-            Serial.println("[WS] Ping received");
-            break;
-        case WStype_PONG:
-            Serial.println("[WS] Pong");
-            break;
         default:
             break;
     }
 }
 
+// --- LED helpers ---
 CRGB colorFromString(const char* s) {
     if (strcmp(s, "green") == 0) return CRGB::Green;
     if (strcmp(s, "yellow") == 0) return CRGB::Yellow;
@@ -157,42 +167,55 @@ CRGB colorFromString(const char* s) {
     return CRGB::White;
 }
 
-void startBlink(int led, CRGB color) {
+// NEW LOGIC: Turns LED on perfectly solid and starts the countdown
+void startSolidLight(int led, CRGB color, unsigned long duration) {
     if (led >= 0 && led < NUM_LEDS) {
-        blink_led = led;
-        blink_color = color;
-        blink_on = true;
-        blink_last = millis();
-    }
-}
+        // If another LED is already acting as a timer, turn it off first to avoid ghost lights
+        if (timer_led >= 0 && timer_led != led) {
+            leds[timer_led] = CRGB::Black;
+        }
 
-void stopBlink() {
-    if (blink_led >= 0 && blink_led < NUM_LEDS) {
-        leds[blink_led] = CRGB::Black;
-    }
-    FastLED.show();
-    blink_led = -1;
-}
-
-void updateBlink() {
-    if (blink_led < 0 || blink_led >= NUM_LEDS) return;
-    unsigned long now = millis();
-    if (now - blink_last >= 500) {
-        blink_on = !blink_on;
-        blink_last = now;
-        leds[blink_led] = blink_on ? blink_color : CRGB::Black;
+        timer_led = led;
+        timer_color = color;
+        timer_start_ms = millis();
+        timer_duration_ms = duration;
+        timer_active = true;
+        
+        // Turn it on instantly and solidly
+        leds[timer_led] = timer_color;
         FastLED.show();
+    }
+}
+
+// NEW LOGIC: Turns off the active timer LED
+void stopSolidLight() {
+    if (timer_led >= 0 && timer_led < NUM_LEDS) {
+        leds[timer_led] = CRGB::Black;
+        FastLED.show();
+    }
+    timer_led = -1;
+    timer_active = false;
+}
+
+// NEW LOGIC: Monitors the 10-second countdown thousands of times a second
+void updateLEDTimer() {
+    if (!timer_active) return;
+    
+    // If duration is > 0, check if the 10 seconds have expired
+    if (timer_duration_ms > 0 && (millis() - timer_start_ms >= timer_duration_ms)) {
+        stopSolidLight();
     }
 }
 
 void clearAll() {
     fill_solid(leds, NUM_LEDS, CRGB::Black);
     FastLED.show();
-    blink_led = -1;
+    timer_led = -1;
+    timer_active = false;
 }
 
 void flashConfirm(int led) {
-    stopBlink();
+    stopSolidLight();
     if (led >= 0 && led < NUM_LEDS) {
         for (int i = 0; i < 4; i++) {
             leds[led] = CRGB::Green; FastLED.show(); delay(120);
@@ -207,10 +230,12 @@ void flashError(int led) {
             leds[led] = CRGB::Red; FastLED.show(); delay(100);
             leds[led] = CRGB::Black; FastLED.show(); delay(100);
         }
-        startBlink(navToLED(nav_shelf, nav_row, nav_col), CRGB::Cyan);
+        // Restore navigation cursor (infinite solid)
+        startSolidLight(navToLED(nav_shelf, nav_row, nav_col), CRGB::Cyan, 0); 
     }
 }
 
+// --- Coordinate helpers ---
 int navToLED(int shelf, int row, int col) {
     return SHELVES[shelf].led_start + row * SHELVES[shelf].cols + col;
 }
@@ -219,7 +244,7 @@ void ledToNavCoords(int led, int& shelf, int& row, int& col) {
     for (int s = 0; s < NUM_SHELVES; s++) {
         int start = SHELVES[s].led_start;
         int end = start + SHELVES[s].rows * SHELVES[s].cols - 1;
-        if (led >= start && led <= end) {
+        if (led >= start && led <= end) { 
             int offset = led - start;
             shelf = s;
             row = offset / SHELVES[s].cols;
@@ -230,6 +255,7 @@ void ledToNavCoords(int led, int& shelf, int& row, int& col) {
     shelf = 0; row = 0; col = 0;
 }
 
+// --- Navigation ---
 void moveNav(int drow, int dcol) {
     if (state != NAVIGATING) return;
     int new_row = nav_row + drow;
@@ -245,8 +271,10 @@ void moveNav(int drow, int dcol) {
     nav_row = new_row;
     nav_col = new_col;
     int led = navToLED(nav_shelf, nav_row, nav_col);
-    startBlink(led, CRGB::Cyan);
-    Serial.printf("[Nav] shelf=%d row=%d col=%d led=%d\n", nav_shelf, nav_row, nav_col, led);
+    
+    // UI Navigation cursor (infinite solid until confirmed)
+    startSolidLight(led, CRGB::Cyan, 0); 
+    Serial.printf("[Nav] shelf=%d row=%d col=%d led=%d\n", nav_shelf, nav_row, nav_col, led); 
 }
 
 void confirmNav() {
@@ -269,22 +297,24 @@ void confirmNav() {
     sendJSON(doc);
 }
 
+// --- Button handling ---
 void handleButtons() {
     for (int i = 0; i < 4; i++) {
         Button& btn = buttons[i];
         bool reading = digitalRead(btn.pin);
+        
         if (reading == LOW && btn.last_state == HIGH) {
             btn.press_time = millis();
             btn.hold_fired = false;
         }
         if (reading == LOW && !btn.hold_fired) {
-            if (millis() - btn.press_time >= HOLD_MS) {
+            if (millis() - btn.press_time >= HOLD_MS) { 
                 btn.hold_fired = true;
                 confirmNav();
             }
         }
         if (reading == HIGH && btn.last_state == LOW) {
-            if (!btn.hold_fired && (millis() - btn.press_time >= DEBOUNCE_MS)) {
+            if (!btn.hold_fired && (millis() - btn.press_time >= DEBOUNCE_MS)) { 
                 switch (btn.pin) {
                     case BTN_UP: moveNav(-1, 0); break;
                     case BTN_DOWN: moveNav(1, 0); break;
@@ -297,7 +327,8 @@ void handleButtons() {
     }
 }
 
-void handleRFID() {
+// --- RFID ---
+void handleRFID() { 
     if (state != IDLE) return;
     if (millis() - last_rfid_scan < RFID_COOLDOWN_MS) return;
     if (!rfid.PICC_IsNewCardPresent()) return;
@@ -316,20 +347,23 @@ void handleRFID() {
     doc["cmd"] = "rfid_scan";
     doc["rfid_uid"] = uid;
     sendJSON(doc);
+    
     rfid.PICC_HaltA();
     rfid.PCD_StopCrypto1();
 }
 
+// --- WiFi ---
 void connectWiFi() {
     Serial.print("[WiFi] Connecting");
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
     while (WiFi.status() != WL_CONNECTED) {
-        delay(500);
+        delay(500); 
         Serial.print(".");
     }
     Serial.println("\n[WiFi] Connected: " + WiFi.localIP().toString());
 }
 
+// --- Setup ---
 void setup() {
     Serial.begin(115200);
     delay(500);
@@ -343,16 +377,17 @@ void setup() {
     FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, NUM_LEDS);
     FastLED.setBrightness(LED_BRIGHTNESS);
     clearAll();
-    
     SPI.begin();
     rfid.PCD_Init();
     Serial.println("[RFID] Ready");
+    
     connectWiFi();
     
-    ws.beginSSL(WS_HOST, WS_PORT, WS_PATH);
+    ws.beginSSL(WS_HOST, WS_PORT, WS_PATH, "", "");
     ws.onEvent(onWSEvent);
     ws.setReconnectInterval(5000);
     ws.enableHeartbeat(20000, 5000, 2);
+    
     Serial.println("[WS] Connecting securely to wss://" + String(WS_HOST) + String(WS_PATH));
     
     for (int i = 0; i < NUM_LEDS; i++) {
@@ -362,9 +397,10 @@ void setup() {
     Serial.println("[Boot] Ready");
 }
 
+// --- Loop ---
 void loop() {
     ws.loop();
     handleRFID();
     handleButtons();
-    updateBlink();
+    updateLEDTimer(); // Now correctly monitors the solid light for exactly 10s!
 }
