@@ -41,9 +41,9 @@ If no matches: { "matches": [], "message": "<explanation>" }`;
 
 async function searchBooks(query, bookContext) {
   try {
-    // We use gemini-1.5-flash for speed, and force the output to be JSON
+    // We use gemini-3.5-flash for speed, and force the output to be JSON
     const model = genAI.getGenerativeModel({
-      model: "gemini-3.5-flash",
+      model: "gemini-3.6-flash",
       generationConfig: { 
         responseMimeType: "application/json" 
       },

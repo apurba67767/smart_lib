@@ -40,6 +40,7 @@ async function initDB() {
       led_index    INTEGER NOT NULL,
       added_at     DATETIME DEFAULT CURRENT_TIMESTAMP,
       last_moved_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      status TEXT DEFAULT 'On Shelf',
       FOREIGN KEY (shelf_id) REFERENCES shelves(id)
     );
   `);
@@ -221,10 +222,25 @@ function buildBookContext() {
     .join("\n");
 }
 
+// --- Add these 3 helper functions near the bottom ---
+function run(sql, params = []) {
+    return db.run(sql, params);
+}
+
+function prepare(sql) {
+    return db.prepare(sql);
+}
+
+function exportDB() {
+    return db.export();
+}
+
+
 module.exports = {
   initDB,
   saveDB,
   getShelves,
+
   getShelfById,
   getBooks,
   getBookByRFID,
@@ -236,4 +252,10 @@ module.exports = {
   addBook,
   moveBook,
   buildBookContext,
+  // --- ADD THESE 3 LINES ---
+  run: (sql, params) => db.run(sql, params),
+  prepare: (sql) => db.prepare(sql),
+  export: () => db.export() 
+    
+
 };

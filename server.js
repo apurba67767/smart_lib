@@ -1,5 +1,6 @@
 require("dotenv").config();
-
+const { GoogleGenerativeAI } = require("@google/generative-ai");
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 const express = require("express");
 const http = require("http");
 const path = require("path");
@@ -53,6 +54,7 @@ ws.setMessageHandler((id, type, msg, clientWs) => {
         ws.broadcastToBrowsers({ cmd: "register_prompt", rfid_uid });
       }
       break;
+      
     }
 
     // ── ESP32: slot selected via buttons ─────────────────────────────────────
@@ -80,7 +82,34 @@ ws.setMessageHandler((id, type, msg, clientWs) => {
 
     default:
       console.log(`[WS] Unhandled cmd: ${msg.cmd}`);
+
+        // --- ADD THESE NEW CASES FOR AI VISION ---
+        case "shelf_pickup": {
+            console.log(`\n👁️ AI Vision Alert: '${msg.title}' was picked up!`);
+            try {
+                // Updates the status and the last_moved_at timestamp
+                db.run("UPDATE books SET status = 'Picked Up', last_moved_at = CURRENT_TIMESTAMP WHERE title = ?", [msg.title]);
+                saveDatabase();
+            } catch (err) {
+                console.error("Error updating status:", err.message);
+            }
+            break;
+        }
+        
+        case "shelf_return": {
+            console.log(`\n👁️ AI Vision Alert: '${msg.title}' was returned to the shelf.`);
+            try {
+                db.run("UPDATE books SET status = 'On Shelf', last_moved_at = CURRENT_TIMESTAMP WHERE title = ?", [msg.title]);
+                saveDatabase();
+            } catch (err) {
+                console.error("Error updating status:", err.message);
+            }
+            break;
+        }
+    
   }
+
+  
 });
 
 // ─── REST API ─────────────────────────────────────────────────────────────────
@@ -235,6 +264,161 @@ async function start() {
   await db.initDB();
   ws.initWebSocket(server);
 
+  
+// --- 1. The Save Database Helper ---
+const fs = require('fs');
+
+function saveDatabase() {
+    try {
+        const data = db.export(); // Grabs the binary data from database.js
+        const buffer = Buffer.from(data); 
+        const dbPath = path.join(__dirname, "library.db"); 
+        fs.writeFileSync(dbPath, buffer); // Overwrites library.db
+        console.log("💾 Database changes saved permanently.");
+    } catch (err) {
+        console.error("Failed to save database:", err);
+    }
+}
+
+// --- 2. AI-Powered Book Insertion ---
+app.post('/api/books/ai-insert', async (req, res) => {
+    try {
+        const { prompt } = req.body;
+        if (!prompt) return res.status(400).json({ error: "Please provide a prompt." });
+
+        const model = genAI.getGenerativeModel({ model: "gemini-3.6-flash" });
+        const aiPrompt = `Extract book details returning ONLY valid JSON with keys: "title", "author", "genre", "shelf_id", "shelf_row", "shelf_col", and "led_index". 
+        - All shelf/matrix values must be numbers. 
+        - If author or genre are not explicitly stated, infer them from the prompt or return "Unknown". 
+        - If shelf_id, shelf_row, shelf_col, or led_index are not mentioned, default them to 1.
+        Request: "${prompt}"`;
+
+        const response = await model.generateContent(aiPrompt);
+        let textResponse = response.response.text().trim();
+        textResponse = textResponse.replace(/^```json\s*/, '').replace(/^```\s*/, '').replace(/\s*```$/, '');
+        const bookData = JSON.parse(textResponse);
+
+        const dummyRFID = "AI_" + Date.now();
+
+        db.run(
+            `INSERT INTO books 
+            (rfid_uid, title, author, genre, shelf_id, shelf_row, shelf_col, led_index) 
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+                dummyRFID, 
+                bookData.title || "Unknown Title", 
+                bookData.author || "Unknown Author", 
+                bookData.genre || "Unknown Genre", 
+                bookData.shelf_id || 1,           
+                bookData.shelf_row || 1,          
+                bookData.shelf_col || 1,          
+                bookData.led_index || 1           
+            ]
+        );
+
+        // Function is now perfectly in scope!
+        saveDatabase(); 
+
+        res.json({ 
+            success: true, 
+            message: "Book added via AI!", 
+            data: {
+                title: bookData.title || "Unknown Title",
+                author: bookData.author || "Unknown Author",
+                location: `Shelf ${bookData.shelf_id || 1}, Row ${bookData.shelf_row || 1}, Col ${bookData.shelf_col || 1}`,
+                led: bookData.led_index || 1
+            }
+        });
+    } catch (err) {
+        res.status(500).json({ error: "Failed AI insertion: " + err.message });
+    }
+});
+   
+// --- 2. Deletion Route ---
+app.delete('/api/books/:id', (req, res) => {
+    try {
+        // Synchronous db.run
+        db.run('DELETE FROM books WHERE id = ?', [req.params.id]);
+        res.json({ success: true, message: `Book ID ${req.params.id} successfully deleted.` });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+// --- 3. Unified Move & Swap Route ---
+app.patch('/api/books/:id/move', (req, res) => {
+    try {
+        const bookId = req.params.id;
+        const { new_shelf_id } = req.body;
+
+        if (!new_shelf_id) return res.status(400).json({ error: "Provide a new_shelf_id." });
+
+        // sql.js requires .prepare() to read objects
+        const getSource = db.prepare('SELECT * FROM books WHERE id = ?');
+        const sourceBook = getSource.getAsObject([bookId]);
+        getSource.free(); // Free memory
+
+        if (!sourceBook.id) return res.status(404).json({ error: "Source book not found." });
+        if (sourceBook.shelf_id == new_shelf_id) return res.status(400).json({ error: "Book is already on this shelf." });
+
+        // Check if destination is occupied
+        const getOccupant = db.prepare('SELECT * FROM books WHERE shelf_id = ?');
+        const occupantBook = getOccupant.getAsObject([new_shelf_id]);
+        getOccupant.free(); // Free memory
+
+        if (occupantBook.id) {
+            // Swap logic (Synchronous)
+            db.run('UPDATE books SET shelf_id = ? WHERE id = ?', [sourceBook.shelf_id, occupantBook.id]);
+            db.run('UPDATE books SET shelf_id = ? WHERE id = ?', [new_shelf_id, bookId]);
+            res.json({ success: true, message: `Occupied shelf! Swapped Book ${bookId} with Book ${occupantBook.id}.` });
+        } else {
+            // Move logic (Synchronous)
+            db.run('UPDATE books SET shelf_id = ? WHERE id = ?', [new_shelf_id, bookId]);
+            res.json({ success: true, message: `Book ${bookId} moved to empty shelf ${new_shelf_id}.` });
+        }
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+ // --- GEMINI SMART SEARCH ROUTE ---
+app.post('/api/search', async (req, res) => {
+    const userQuery = req.body.query;
+
+    if (!userQuery) {
+        return res.status(400).json({ error: "Please provide a query." });
+    }
+
+    try {
+        // 1. Fetch all books from the sql.js database synchronously
+        const inventory = [];
+        const stmt = db.prepare("SELECT * FROM books");
+        while (stmt.step()) {
+            inventory.push(stmt.getAsObject());
+        }
+        stmt.free(); // Free memory after fetching
+
+        // 2. Check if the database is empty
+        if (inventory.length === 0) {
+            return res.status(400).json({ error: "Library database is empty! Add some books first." });
+        }
+
+        // 3. Ask Gemini to find the best match (this is asynchronous)
+        const targetBookId = await getMatchingBookId(userQuery, inventory);
+
+        if (targetBookId) {
+            res.json({ success: true, bookId: targetBookId });
+        } else {
+            res.status(404).json({ error: "No match found in library" });
+        }
+
+    } catch (err) {
+        console.error("Server search route error:", err);
+        res.status(500).json({ error: "Server error during search: " + err.message });
+    }
+});
+
+
   const PORT = process.env.PORT || 3000;
   server.listen(PORT,"0.0.0.0", () => {
     console.log(`\n📚 Smart Library running at http://localhost:${PORT}`);
@@ -242,41 +426,8 @@ async function start() {
     console.log(`   ESP32 connects to: ws://localhost:${PORT}/?esp32=1\n`);
   });
 }
-// --- GEMINI SMART SEARCH ROUTE ---
-app.post('/api/search', async (req, res) => {
-    const userQuery = req.body.query;
-    
-    try {
-      
-        const inventory = await db.getAllBooks(); 
-        const targetBookId = await getMatchingBookId(userQuery, inventory);
-        
-        if (targetBookId) {
-            
-            res.json({ success: true, bookId: targetBookId });
-            
-           
-            
-        } else {
-            res.status(404).json({ error: "No match found in library" });
-        }
-        
-    } catch (err) {
-        console.error("Server search route error:", err);
-        res.status(500).json({ error: "Server error during search" });
-    }
-});
-
 
 start().catch(console.error);
 
-app.post('/api/search', async (req, res) => { // Added 'async'
-    const inventory = await db.getAllBooks(); 
-    
-    if (!inventory || inventory.length === 0) {
-        return res.status(400).json({ error: "Library database is empty! Add some books first." });
-    }
-    
-    // ... rest of your search logic
-});
+
 
