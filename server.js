@@ -254,7 +254,7 @@ app.post('/api/books/ai-insert', async (req, res) => {
         const { prompt } = req.body;
         if (!prompt) return res.status(400).json({ error: "Please provide a prompt." });
         
-        const model = genAI.getGenerativeModel({ model: "gemini-1.5-flash" }); // Corrected Model Name
+        const model = genAI.getGenerativeModel({ model: "gemini-3.6-flash" }); // Corrected Model Name
         const aiPrompt = `Extract book details returning ONLY valid JSON with keys: "title", "author", "genre", "shelf_id", "shelf_row", "shelf_col", and "led_index". 
         - All shelf/matrix values must be numbers. 
         - If author or genre are not explicitly stated, infer them from the prompt or return "Unknown". 
